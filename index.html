@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="bn">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Vynox</title>
+<link rel="manifest" href="manifest.json">
+<style>
+:root{color-scheme:light dark;--bg:#fff;--fg:#16121f;--line:#e6e2ee;--g:linear-gradient(45deg,#f9a03f,#e1306c 50%,#6a3de8)}
+@media(prefers-color-scheme:dark){:root{--bg:#100d18;--fg:#f3f0fa;--line:#2c2739}}
+body{margin:0 auto;max-width:480px;padding:0 12px 80px;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,sans-serif}
+h1{background:var(--g);-webkit-background-clip:text;background-clip:text;color:transparent;margin:10px 0}
+input,textarea,button,.btn{font:inherit;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg);box-sizing:border-box;margin:3px 0}
+input,textarea{width:100%}
+button,.btn{cursor:pointer;display:inline-block}
+.main{background:var(--g);color:#fff;border:0}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:var(--bg)}
+nav button{flex:1;margin:0;border-radius:0}
+article{border-bottom:1px solid var(--line);padding:10px 0}
+img,video{max-width:100%;display:block;border-radius:8px}
+.av{width:72px;height:72px;border-radius:50%;object-fit:cover;background:var(--g)}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<h1>Vynox</h1>
+<div id="auth" hidden>
+<input id="name" placeholder="নাম (নতুন অ্যাকাউন্টের জন্য)">
+<input id="email" type="email" placeholder="ইমেইল">
+<input id="pass" type="password" placeholder="পাসওয়ার্ড (কমপক্ষে ৬ অক্ষর)">
+<button class="main" id="login">লগইন</button>
+<button id="signup">অ্যাকাউন্ট খুলুন</button>
+<button id="google">Google দিয়ে ঢুকুন</button>
+</div>
+<main id="view"></main>
+<nav id="nav" hidden><button data-v="feed">হোম</button><button data-v="create">পোস্ট</button><button data-v="people">মেসেজ</button><button data-v="me">প্রোফাইল</button></nav>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script src="config.js"></script>
+<script>
+firebase.initializeApp(firebaseConfig);
+const auth=firebase.auth(),db=firebase.firestore(),FV=firebase.firestore.FieldValue;
+const $=id=>document.getElementById(id);
+const el=(tag,props={},...kids)=>{const e=Object.assign(document.createElement(tag),props);e.append(...kids);return e};
+const fail=e=>alert('সমস্যা: '+e.message);
+let me,profile,blocked=[],stops=[];
+
+$('login').onclick=()=>auth.signInWithEmailAndPassword($('email').value,$('pass').value).catch(fail);
+$('signup').onclick=()=>auth.createUserWithEmailAndPassword($('email').value,$('pass').value)
+ .then(c=>db.doc('users/'+c.user.uid).set({name:$('name').value||'নতুন ব্যবহারকারী',photo:''},{merge:true})).catch(fail);
+$('google').onclick=()=>auth.signInWithPopup(new firebase.auth.GoogleAuthProvider()).catch(fail);
+
+auth.onAuthStateChanged(async u=>{
+ me=u;$('auth').hidden=!!u;$('nav').hidden=!u;clear();
+ if(!u)return;
+ try{
+  const ref=db.doc('users/'+u.uid),s=await ref.get();
+  if(!s.exists)await ref.set({name:u.displayName||$('name').value||'নতুন ব্যবহারকারী',photo:''},{merge:true});
+  profile=(await ref.get()).data();
+  blocked=(await ref.collection('blocked').get()).docs.map(d=>d.id);
+  show('feed');
+ }catch(e){fail(e)}
+});
+function clear(){stops.forEach(f=>f());stops=[];$('view').replaceChildren()}
+function show(v,arg){clear();({feed,create,people,me:mine,chat})[v](arg)}
+document.querySelectorAll('[data-v]').forEach(b=>b.onclick=()=>show(b.dataset.v));
+
+async function upload(file){
+ if(file.size>100e6)throw Error('ফাইল 100 MB-র বেশি');
+ const f=new FormData();f.append('file',file);f.append('upload_preset',UPLOAD_PRESET);
+ const j=await(await fetch(`https://api.cloudinary.com/v1_1/${CLOUD_NAME}/auto/upload`,{method:'POST',body:f})).json();
+ if(!j.secure_url)throw Error(j.error?.message||'আপলোড হয়নি');
+ return j.secure_url;
+}
+const safe=u=>String(u).startsWith('https://res.cloudinary.com/')?u:'';
+
+function feed(){
+ const list=el('div');$('view').append(list);
+ const cards=new Map();
+ stops.push(db.collection('posts').orderBy('t','desc').limit(30).onSnapshot(s=>{
+  const nodes=s.docs.filter(d=>!blocked.includes(d.data().uid)).map(d=>{
+   const c=cards.get(d.id)||card(d);cards.set(d.id,c);c.update(d.data());return c.node});
+  list.replaceChildren(...(nodes.length?nodes:[el('p',{textContent:'এখনো কোনো পোস্ট নেই।'})]));
+ },fail));
+}
+function card(d){
+ const p=d.data(),ref=d.ref;let liked=false;
+ const media=el(p.video?'video':'img',{src:safe(p.url),controls:true,playsInline:true,preload:'metadata'});
+ const like=el('button',{onclick:()=>ref.update({likes:liked?FV.arrayRemove(me.uid):FV.arrayUnion(me.uid)}).catch(fail)});
+ const box=el('div',{hidden:true}),list=el('div'),text=el('input',{placeholder:'কমেন্ট লিখুন'});
+ box.append(list,text,el('button',{textContent:'পাঠান',onclick:()=>{const v=text.value.trim();if(!v)return;text.value='';
+  ref.collection('comments').add({uid:me.uid,name:profile.name,text:v,t:FV.serverTimestamp()}).catch(fail)}}));
+ let listening=false;
+ const talk=el('button',{textContent:'কমেন্ট',onclick:()=>{box.hidden=!box.hidden;if(listening)return;listening=true;
+  stops.push(ref.collection('comments').orderBy('t').onSnapshot(s=>list.replaceChildren(...s.docs.map(c=>el('p',{textContent:c.data().name+': '+c.data().text})))))}});
+ const other=p.uid===me.uid
+  ?el('button',{textContent:'মুছুন',onclick:()=>confirm('পোস্টটি মুছবেন?')&&ref.delete().catch(fail)})
+  :el('button',{textContent:'রিপোর্ট',onclick:()=>db.collection('reports').add({post:d.id,by:me.uid,t:FV.serverTimestamp()}).then(()=>alert('রিপোর্ট জমা হয়েছে')).catch(fail)});
+ const node=el('article',{},el('b',{textContent:p.name}),el('div',{textContent:p.caption}),media,like,talk,other,box);
+ return{node,update:x=>{liked=x.likes.includes(me.uid);like.textContent=(liked?'♥ ':'♡ ')+x.likes.length}};
+}
+
+function create(){
+ const file=el('input',{type:'file',accept:'image/*,video/*'}),cap=el('textarea',{placeholder:'ক্যাপশন'});
+ const go=el('button',{className:'main',textContent:'পোস্ট করুন',onclick:async()=>{
+  const f=file.files[0];if(!f)return alert('ছবি বা ভিডিও বাছুন');
+  go.disabled=true;go.textContent='আপলোড হচ্ছে…';
+  try{await db.collection('posts').add({uid:me.uid,name:profile.name,caption:cap.value,url:await upload(f),video:f.type.startsWith('video'),likes:[],t:FV.serverTimestamp()});show('feed')}
+  catch(e){fail(e);go.disabled=false;go.textContent='পোস্ট করুন'}
+ }});
+ $('view').append(file,cap,go);
+}
+
+function mine(){
+ const pic=el('img',{className:'av',src:safe(profile.photo),alt:''}),name=el('input',{value:profile.name});
+ const file=el('input',{type:'file',accept:'image/*',onchange:async()=>{try{
+  profile.photo=await upload(file.files[0]);await db.doc('users/'+me.uid).update({photo:profile.photo});pic.src=profile.photo}catch(e){fail(e)}}});
+ $('view').append(pic,el('p',{textContent:'প্রোফাইল ছবি বদলান'}),file,name,
+  el('button',{textContent:'নাম সেভ করুন',onclick:()=>db.doc('users/'+me.uid).update({name:name.value}).then(()=>{profile.name=name.value;alert('সেভ হয়েছে')}).catch(fail)}),
+  el('button',{textContent:'লগআউট',onclick:()=>auth.signOut()}));
+}
+
+async function people(){
+ const list=el('div');$('view').append(list);
+ try{(await db.collection('users').limit(100).get()).docs.filter(d=>d.id!==me.uid).forEach(d=>{
+  const off=blocked.includes(d.id),ref=db.doc(`users/${me.uid}/blocked/${d.id}`);
+  list.append(el('article',{},el('b',{textContent:d.data().name+' '}),
+   el('button',{textContent:'মেসেজ',hidden:off,onclick:()=>show('chat',{id:d.id,name:d.data().name})}),
+   el('button',{textContent:off?'আনব্লক':'ব্লক',onclick:()=>(off?ref.delete():ref.set({})).then(()=>{blocked=off?blocked.filter(x=>x!==d.id):[...blocked,d.id];show('people')}).catch(fail)})));
+ })}catch(e){fail(e)}
+}
+
+function chat(o){
+ const ref=db.collection(`chats/${[me.uid,o.id].sort().join('_')}/messages`);
+ const list=el('div'),text=el('input',{placeholder:'মেসেজ লিখুন'});
+ $('view').append(el('h3',{textContent:o.name}),list,text,el('button',{className:'main',textContent:'পাঠান',onclick:()=>{
+  const v=text.value.trim();if(!v)return;text.value='';ref.add({uid:me.uid,text:v,t:FV.serverTimestamp()}).catch(fail)}}));
+ stops.push(ref.orderBy('t').limitToLast(100).onSnapshot(s=>{
+  list.replaceChildren(...s.docs.map(d=>el('p',{textContent:(d.data().uid===me.uid?'আপনি: ':o.name+': ')+d.data().text})));text.scrollIntoView();
+ },fail));
+}
+if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js');
+</script>
+</body>
+</html>
